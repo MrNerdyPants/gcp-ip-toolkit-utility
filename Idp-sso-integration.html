@@ -1,0 +1,224 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Identity Platform Login POC</title>
+    <script src="https://www.gstatic.com/firebasejs/8.0/firebase.js"></script>
+    <script src="config.js"></script>
+    <style>
+      body { font-family: Arial, sans-serif; max-width: 500px; margin: 40px auto; padding: 0 20px; }
+      input { width: 100%; padding: 8px; margin-bottom: 10px; box-sizing: border-box; }
+      button { padding: 10px 16px; cursor: pointer; margin-bottom: 8px; }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      #message { padding: 10px; background: #f0f0f0; border-radius: 4px; margin-top: 8px; min-height: 20px; }
+      #token { width: 100%; height: 120px; overflow: auto; border: 1px solid #ccc; padding: 8px; font-size: 11px; white-space: pre-wrap; word-wrap: break-word; box-sizing: border-box; }
+      .sso-btn { color: white; border: none; border-radius: 4px; width: 100%; }
+      #forgotPasswordModal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 999; justify-content: center; align-items: center; }
+      #forgotPasswordModal.open { display: flex; }
+      .modal-box { background: white; padding: 24px; border-radius: 8px; width: 340px; }
+      .hidden { display: none; }
+      .profile-section { border: 1px solid #0078d4; padding: 15px; border-radius: 4px; margin-bottom: 20px; background: #f9f9f9; }
+    </style>
+  </head>
+  <body>
+    <h2>GCP Identity Platform Login POC</h2>
+
+    <div id="profileSection" class="profile-section hidden">
+      <h3>User Profile</h3>
+      <p id="userEmailDisplay" style="font-weight: bold;"></p>
+      <input type="password" id="updateNewPassword" placeholder="Enter New Password" />
+      <button onclick="updatePasswordLoggedIn()" style="background: #28a745; color: white; border: none; border-radius: 4px;">Update Password</button>
+      <button onclick="logout()">Logout</button>
+    </div>
+
+    <div id="resetLandingSection" class="hidden">
+      <h3>Create Your New Password</h3>
+      <p style="font-size: 13px;">Please enter your new password below to finish the reset process.</p>
+      <input type="password" id="finalNewPassword" placeholder="New Password" />
+      <button onclick="handleFinalPasswordReset()" style="background: #0078d4; color: white; border: none; border-radius: 4px; width: 100%;">Save New Password</button>
+      <hr />
+    </div>
+
+    <div id="loginSection">
+      <h3>Email / Password Login</h3>
+      <input type="email" id="email" placeholder="Email" />
+      <input type="password" id="password" placeholder="Password" />
+      <button id="emailLoginBtn" onclick="loginWithEmail()">Login with Email</button>
+      <br />
+      <a href="#" onclick="openForgotPassword(); return false;" style="font-size: 13px;">Forgot password?</a>
+
+      <hr />
+
+      <h3>Social Login</h3>
+      <button id="googleBtn" onclick="loginWithGoogle()">Login with Google</button>
+
+      <hr />
+
+      <h3>Enterprise SSO (OIDC)</h3>
+      <button id="keycloakBtn" class="sso-btn" onclick="loginWithKeycloak()" style="background-color: #f0ad4e;">Login with Keycloak</button>
+      <br />
+      <button id="entraBtn" class="sso-btn" onclick="loginWithEntraID()" style="background-color: #0078d4;">Login with Microsoft Entra ID</button>
+    </div>
+
+    <h3>Status</h3>
+    <div id="message">Not logged in</div>
+
+    <h3>ID Token</h3>
+    <pre id="token"></pre>
+
+    <div id="forgotPasswordModal">
+      <div class="modal-box">
+        <h3>Reset Password</h3>
+        <p style="font-size: 13px; color: #555;">Enter your email address and we will send you a password reset link.</p>
+        <input type="email" id="resetEmail" placeholder="Your email address" />
+        <div style="display: flex; gap: 8px; margin-top: 8px;">
+          <button onclick="sendResetEmail()" style="flex: 1; background: #0078d4; color: white; border: none; border-radius: 4px;">Send Reset Link</button>
+          <button onclick="closeForgotPassword()" style="flex: 1;">Cancel</button>
+        </div>
+        <div id="resetMessage" style="margin-top: 10px; font-size: 13px;"></div>
+      </div>
+    </div>
+
+    <script>
+      firebase.initializeApp(window.firebaseConfig);
+      const auth = firebase.auth();
+
+      const loginButtons = ["emailLoginBtn", "googleBtn", "keycloakBtn", "entraBtn"];
+      function setButtonsDisabled(state) {
+        loginButtons.forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.disabled = state;
+        });
+      }
+
+      function updatePasswordLoggedIn() {
+        const user = auth.currentUser;
+        const newPass = document.getElementById("updateNewPassword").value;
+        if (!newPass) return alert("Please enter a new password");
+
+        user.updatePassword(newPass)
+          .then(() => {
+            alert("Password updated successfully!");
+            document.getElementById("updateNewPassword").value = "";
+          })
+          .catch((error) => {
+            if (error.code === 'auth/requires-recent-login') {
+               alert("Sensitive operation: Please log out and back in to verify your identity.");
+            } else {
+               document.getElementById("message").innerHTML = "❌ " + error.message;
+            }
+          });
+      }
+
+      function handleFinalPasswordReset() {
+        const urlParams = new URLSearchParams(window.location.search);
+        const oobCode = urlParams.get('oobCode');
+        const newPass = document.getElementById("finalNewPassword").value;
+
+        auth.confirmPasswordReset(oobCode, newPass)
+          .then(() => {
+            alert("Success! Your password has been reset. You can now login.");
+            window.location.href = window.location.pathname;
+          })
+          .catch(error => {
+            document.getElementById("message").innerHTML = "❌ Reset failed: " + error.message;
+          });
+      }
+
+      function loginWithKeycloak() {
+        const provider = new firebase.auth.OAuthProvider("oidc.oidc.keycloak-external");
+        provider.setCustomParameters({ prompt: "login" });
+        handlePopupLogin(provider, "Keycloak");
+      }
+
+      function loginWithEntraID() {
+        const provider = new firebase.auth.OAuthProvider("oidc.ms-entra-id");
+        provider.setCustomParameters({ prompt: "select_account" });
+        handlePopupLogin(provider, "Entra ID");
+      }
+
+      function handlePopupLogin(provider, providerName) {
+        setButtonsDisabled(true);
+        auth.signInWithPopup(provider)
+          .then(async (result) => {
+            const idToken = await result.user.getIdToken();
+            document.getElementById("message").innerHTML = "✅ Welcome (" + providerName + "): " + (result.user.email || result.user.uid);
+            document.getElementById("token").innerText = idToken;
+          })
+          .catch((error) => {
+            if (error.code !== "auth/popup-closed-by-user") {
+              document.getElementById("message").innerHTML = "❌ " + providerName + " login failed: " + error.message;
+            }
+          })
+          .finally(() => { setButtonsDisabled(false); });
+      }
+
+      function loginWithEmail() {
+        const email = document.getElementById("email").value.trim();
+        const password = document.getElementById("password").value;
+        if (!email || !password) { alert("Please enter both email and password."); return; }
+        setButtonsDisabled(true);
+        auth.signInWithEmailAndPassword(email, password)
+          .then(async (userCredential) => {
+            const idToken = await userCredential.user.getIdToken();
+            document.getElementById("message").innerHTML = "✅ Welcome: " + userCredential.user.email;
+            document.getElementById("token").innerText = idToken;
+          })
+          .catch((error) => { document.getElementById("message").innerHTML = "❌ Login failed: " + error.message; })
+          .finally(() => { setButtonsDisabled(false); });
+      }
+
+      function loginWithGoogle() {
+        const provider = new firebase.auth.GoogleAuthProvider();
+        handlePopupLogin(provider, "Google");
+      }
+
+      function logout() {
+        auth.signOut().then(() => {
+          document.getElementById("message").innerHTML = "Logged out";
+          document.getElementById("token").innerText = "";
+        });
+      }
+
+      function openForgotPassword() {
+        const emailInput = document.getElementById("email").value;
+        if (emailInput) document.getElementById("resetEmail").value = emailInput;
+        document.getElementById("resetMessage").innerText = "";
+        document.getElementById("forgotPasswordModal").classList.add("open");
+      }
+
+      function closeForgotPassword() { document.getElementById("forgotPasswordModal").classList.remove("open"); }
+
+      function sendResetEmail() {
+        const email = document.getElementById("resetEmail").value.trim();
+        const msgEl = document.getElementById("resetMessage");
+        if (!email) { msgEl.style.color = "red"; msgEl.innerText = "Please enter email."; return; }
+        auth.sendPasswordResetEmail(email)
+          .then(() => {
+            msgEl.style.color = "green";
+            msgEl.innerText = "✅ Reset link sent. Check your inbox.";
+          })
+          .catch((error) => { msgEl.style.color = "red"; msgEl.innerText = "❌ " + error.message; });
+      }
+
+      auth.onAuthStateChanged((user) => {
+        const urlParams = new URLSearchParams(window.location.search);
+
+        if (urlParams.get('mode') === 'resetPassword') {
+          document.getElementById("resetLandingSection").classList.remove("hidden");
+          document.getElementById("loginSection").classList.add("hidden");
+          document.getElementById("profileSection").classList.add("hidden");
+        } else if (user) {
+          document.getElementById("profileSection").classList.remove("hidden");
+          document.getElementById("loginSection").classList.add("hidden");
+          document.getElementById("resetLandingSection").classList.add("hidden");
+          document.getElementById("userEmailDisplay").innerText = "User: " + user.email;
+        } else {
+          document.getElementById("loginSection").classList.remove("hidden");
+          document.getElementById("profileSection").classList.add("hidden");
+          document.getElementById("resetLandingSection").classList.add("hidden");
+        }
+      });
+    </script>
+  </body>
+</html>

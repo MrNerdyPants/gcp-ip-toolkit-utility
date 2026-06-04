@@ -1,0 +1,162 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Identity Platform Admin Toolkit</title>
+    <script src="https://www.gstatic.com/firebasejs/8.0/firebase.js"></script>
+    <script src="config.js"></script>
+    <style>
+      body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; line-height: 1.6; background-color: #f4f7f6; }
+      .card { background: white; padding: 25px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); margin-bottom: 20px; }
+      h2 { color: #d93025; margin-top: 0; }
+      input, textarea { width: 100%; padding: 12px; margin-bottom: 15px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; font-size: 14px; }
+      button { width: 100%; padding: 12px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 16px; transition: opacity 0.2s; }
+      .btn-login { background-color: #1a73e8; color: white; }
+      .btn-delete { background-color: #d93025; color: white; margin-top: 10px; }
+      button:disabled { background-color: #ccc; cursor: not-allowed; }
+      #status { padding: 15px; border-radius: 4px; margin-top: 20px; min-height: 50px; background: #eee; white-space: pre-wrap; font-family: monospace; font-size: 13px; border-left: 5px solid #666; }
+      .admin-badge { display: inline-block; padding: 4px 8px; background: #e8f0fe; color: #1967d2; border-radius: 4px; font-size: 12px; margin-bottom: 10px; }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+
+    <div class="card">
+      <h2>Admin Authentication</h2>
+      <p style="font-size: 13px; color: #666;">Log in with an <strong>Admin/Owner</strong> account to authorize deletions.</p>
+      <div id="loginForm">
+        <input type="email" id="adminEmail" placeholder="Admin Email" />
+        <input type="password" id="adminPassword" placeholder="Admin Password" />
+        <button class="btn-login" onclick="adminLogin()">Login as Admin</button>
+      </div>
+      <div id="adminProfile" class="hidden">
+        <div class="admin-badge" id="loggedAdminEmail">Not logged in</div>
+        <button style="width: auto; padding: 5px 10px; font-size: 12px;" onclick="logout()">Sign Out</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Step 1: Admin Authorization</h3>
+      <p style="font-size: 12px;">Run <code>gcloud auth print-access-token</code> and paste result below:</p>
+      <input type="password" id="gcloudToken" placeholder="ya29.a0AfH6S..." />
+    </div>
+
+    <div class="card">
+      <h3>Step 2: Bulk Delete</h3>
+      <textarea id="bulkDeleteEmails" placeholder="email1, email2"></textarea>
+      <button id="deleteBtn" class="btn-delete" onclick="executeBulkDelete()">Execute</button>
+    </div>
+
+    <div class="card">
+      <h3>Execution Status</h3>
+      <div id="status">Waiting for admin login...</div>
+    </div>
+
+    <script>
+      firebase.initializeApp(window.firebaseConfig);
+      const auth = firebase.auth();
+
+      function adminLogin() {
+        const email = document.getElementById("adminEmail").value;
+        const pass = document.getElementById("adminPassword").value;
+        const status = document.getElementById("status");
+
+        auth.signInWithEmailAndPassword(email, pass)
+          .then(() => {
+            status.innerText = "✅ Admin authenticated. Ready for bulk operations.";
+          })
+          .catch(err => {
+            status.innerText = "❌ Login Failed: " + err.message;
+          });
+      }
+
+      function logout() {
+        auth.signOut();
+        location.reload();
+      }
+
+      async function executeBulkDelete() {
+        const emailInput = document.getElementById("bulkDeleteEmails").value;
+        const accessToken = document.getElementById("gcloudToken").value;
+        const status = document.getElementById("status");
+        const deleteBtn = document.getElementById("deleteBtn");
+
+        if (!accessToken) return alert("Please provide the Access Token.");
+
+        const emails = emailInput.split(',').map(e => e.trim()).filter(e => e !== "");
+        if (emails.length === 0) return alert("Enter emails.");
+
+        deleteBtn.disabled = true;
+        status.innerText = `🚀 Running Administrative Cleanup...\n`;
+
+        const commonHeaders = {
+          'Authorization': `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'X-Goog-User-Project': window.firebaseConfig.projectId
+        };
+
+        for (let email of emails) {
+          try {
+            status.innerText += `\n🔍 Processing: ${email}...`;
+
+            const lookupUrl = `https://identitytoolkit.googleapis.com/v1/projects/${window.firebaseConfig.projectId}/accounts:lookup`;
+            const lookupRes = await fetch(lookupUrl, {
+              method: 'POST',
+              headers: commonHeaders,
+              body: JSON.stringify({ email: [email] })
+            });
+            const lookupData = await lookupRes.json();
+
+            if (lookupData.users && lookupData.users.length > 0) {
+              const uid = lookupData.users[0].localId;
+
+              const updateUrl = `https://identitytoolkit.googleapis.com/v1/projects/${window.firebaseConfig.projectId}/accounts:update`;
+              await fetch(updateUrl, {
+                method: 'POST',
+                headers: commonHeaders,
+                body: JSON.stringify({ localId: uid, disableUser: true })
+              });
+
+              const deleteUrl = `https://identitytoolkit.googleapis.com/v1/projects/${window.firebaseConfig.projectId}/accounts:batchDelete`;
+              const delRes = await fetch(deleteUrl, {
+                method: 'POST',
+                headers: commonHeaders,
+                body: JSON.stringify({ localIds: [uid] })
+              });
+
+              if (delRes.ok) {
+                status.innerText += ` ✅ DISABLED & DELETED`;
+              } else {
+                const errData = await delRes.json();
+                const errMsg = errData.errors ? errData.errors[0].message : "Unknown Error";
+                status.innerText += ` ❌ FAIL: ${errMsg}`;
+              }
+            } else {
+              status.innerText += ` ⚠️ NOT FOUND`;
+            }
+          } catch (err) {
+            status.innerText += ` ❌ ERR: ${err.message}`;
+          }
+          status.scrollTop = status.scrollHeight;
+        }
+        status.innerText += `\n\n✨ Done.`;
+        deleteBtn.disabled = false;
+      }
+
+      auth.onAuthStateChanged(user => {
+        const loginForm = document.getElementById("loginForm");
+        const adminProfile = document.getElementById("adminProfile");
+        const loggedAdminEmail = document.getElementById("loggedAdminEmail");
+
+        if (user) {
+          loginForm.classList.add("hidden");
+          adminProfile.classList.remove("hidden");
+          loggedAdminEmail.innerText = "Admin: " + user.email;
+        } else {
+          loginForm.classList.remove("hidden");
+          adminProfile.classList.add("hidden");
+        }
+      });
+    </script>
+  </body>
+</html>
